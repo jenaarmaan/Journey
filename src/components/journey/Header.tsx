@@ -56,6 +56,9 @@ type HeaderProps = {
   onMenuClick: () => void;
   onSearchSubmit: () => void;
   onSearchNearby: (amenity: string) => void;
+  activeCategory?: string | null;
+  isSearchingNearby?: boolean;
+  searchCenter?: { lat: number; lng: number } | null;
   originInput: string;
   setOriginInput: (value: string) => void;
   setOriginCoords: (coords: [number, number] | null) => void;
@@ -70,6 +73,9 @@ export function Header({
   onMenuClick, 
   onSearchSubmit, 
   onSearchNearby,
+  activeCategory = null,
+  isSearchingNearby = false,
+  searchCenter = null,
   originInput,
   setOriginInput,
   setOriginCoords,
@@ -85,6 +91,8 @@ export function Header({
   const [destinationSuggestions, setDestinationSuggestions] = useState<Suggestion[]>([]);
   const [isFetchingOrigin, setIsFetchingOrigin] = useState(false);
   const [isFetchingDestination, setIsFetchingDestination] = useState(false);
+  const originIsTypingRef = useRef(false);
+  const destinationIsTypingRef = useRef(false);
   
   const originInputRef = useRef<HTMLDivElement>(null);
   const destinationInputRef = useRef<HTMLDivElement>(null);
@@ -109,19 +117,24 @@ export function Header({
     }
     fetchingSetter(true);
     try {
-      const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+      const bias = searchCenter
+        ? `&lat=${encodeURIComponent(String(searchCenter.lat))}&lon=${encodeURIComponent(String(searchCenter.lng))}`
+        : '';
+      const response = await fetch(`/api/search?q=${encodeURIComponent(query)}${bias}`);
       if (!response.ok) throw new Error('Failed to fetch suggestions');
       const data = await response.json();
-      setter(data);
+      setter(Array.isArray(data) ? data : []);
     } catch (error) {
       console.error("Suggestion fetch error:", error);
       setter([]);
     } finally {
-        fetchingSetter(false);
+      fetchingSetter(false);
     }
   };
 
   useEffect(() => {
+    // Only fetch autocomplete suggestions when the user is actively typing
+    if (!originIsTypingRef.current) return;
     const handler = setTimeout(() => {
       fetchSuggestions(originInput, setOriginSuggestions, setIsFetchingOrigin);
     }, 400);
@@ -129,6 +142,8 @@ export function Header({
   }, [originInput]);
 
   useEffect(() => {
+    // Only fetch autocomplete suggestions when the user is actively typing
+    if (!destinationIsTypingRef.current) return;
     const handler = setTimeout(() => {
       fetchSuggestions(destinationInput, setDestinationSuggestions, setIsFetchingDestination);
     }, 400);
@@ -137,6 +152,8 @@ export function Header({
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    originIsTypingRef.current = false;
+    destinationIsTypingRef.current = false;
     onSearchSubmit();
     setOriginSuggestions([]);
     setDestinationSuggestions([]);
@@ -145,10 +162,12 @@ export function Header({
   const handleSuggestionClick = (suggestion: Suggestion, type: 'origin' | 'destination') => {
     const coords: [number, number] = [parseFloat(suggestion.lon), parseFloat(suggestion.lat)];
     if (type === 'origin') {
+      originIsTypingRef.current = false;
       setOriginInput(suggestion.display_name);
       setOriginCoords(coords);
       setOriginSuggestions([]);
     } else {
+      destinationIsTypingRef.current = false;
       setDestinationInput(suggestion.display_name);
       setDestinationCoords(coords);
       setDestinationSuggestions([]);
@@ -188,6 +207,7 @@ export function Header({
               placeholder="Origin"
               value={originInput}
               onChange={(e) => {
+                originIsTypingRef.current = true;
                 setOriginInput(e.target.value);
                 setOriginCoords(null);
               }}
@@ -218,6 +238,7 @@ export function Header({
               placeholder="Destination"
               value={destinationInput}
               onChange={(e) => {
+                destinationIsTypingRef.current = true;
                 setDestinationInput(e.target.value)
                 setDestinationCoords(null);
               }}
@@ -282,11 +303,28 @@ export function Header({
          className="mt-2 overflow-x-auto pb-2 scrollbar-hide"
        >
          <div className="flex gap-2">
-           {filterChips.map((chip) => (
-             <Button key={chip.label} variant="outline" size="sm" className="rounded-full whitespace-nowrap bg-card/80 backdrop-blur-sm" onClick={() => onSearchNearby(chip.amenity)}>
-               {chip.icon}{chip.label}
-             </Button>
-           ))}
+           {filterChips.map((chip) => {
+             const isActive = activeCategory === chip.amenity;
+             return (
+               <Button
+                 key={chip.label}
+                 variant={isActive ? "default" : "outline"}
+                 size="sm"
+                 disabled={isSearchingNearby && isActive}
+                 className={`rounded-full whitespace-nowrap backdrop-blur-sm ${
+                   isActive ? 'ring-2 ring-primary/40 shadow-md' : 'bg-card/85'
+                 }`}
+                 onClick={() => onSearchNearby(chip.amenity)}
+               >
+                 {isSearchingNearby && isActive ? (
+                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                 ) : (
+                   chip.icon
+                 )}
+                 {chip.label}
+               </Button>
+             );
+           })}
          </div>
        </motion.div>
     </header>

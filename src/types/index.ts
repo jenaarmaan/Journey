@@ -33,6 +33,7 @@ export type NearbyPlace = {
   id: number;
   lat: number;
   lon: number;
+  distanceKm?: number;
   tags: {
     [key: string]: string;
   };

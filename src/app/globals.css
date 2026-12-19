@@ -59,3 +59,63 @@
      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 }
+
+.journey-poi-marker {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.journey-poi-dot {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.journey-poi-marker.is-selected .journey-poi-dot {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.9), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.journey-poi-label {
+  font-family: Inter, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: #1f2937;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow:
+    -1px -1px 0 #fff,
+     1px -1px 0 #fff,
+    -1px  1px 0 #fff,
+     1px  1px 0 #fff,
+     0    0   4px #fff;
+  pointer-events: none;
+}
+
+.journey-poi-marker.is-selected .journey-poi-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 12px !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25) !important;
+}
+
+.leaflet-popup-content {
+  margin: 12px 14px !important;
+  font-family: Inter, sans-serif;
+}

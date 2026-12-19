@@ -8,6 +8,7 @@ import { SosButton } from './SosButton';
 import { MusicPlayer } from './MusicPlayer';
 import { Header } from './Header';
 import { LoginDialog } from './LoginDialog';
+import { PlacesPanel, getPlaceTitle } from './PlacesPanel';
 import { useToast } from "@/hooks/use-toast";
 import type { RouteInfo, NearbyPlace, LatLngExpression, LatLng } from '@/types';
 import { onAuthStateChanged, User } from "firebase/auth";
@@ -32,7 +33,12 @@ export function HomePage({ apiKey }: { apiKey: string }) {
   const [destinationCoords, setDestinationCoords] = useState<[number, number] | null>(null);
 
   const [userLocation, setUserLocation] = useState<LatLng | null>(null);
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(null);
   const [nearbyPlaces, setNearbyPlaces] = useState<NearbyPlace[]>([]);
+  const [activeCategory, setActiveCategory] = useState<string | null>(null);
+  const [selectedPlaceId, setSelectedPlaceId] = useState<number | null>(null);
+  const [isSearchingNearby, setIsSearchingNearby] = useState(false);
+  const nearbyAbortRef = useRef<AbortController | null>(null);
 
   const [user, setUser] = useState<User | null>(null);
   const [isLoginDialogOpen, setIsLoginDialogOpen] = useState(false);
@@ -47,31 +53,16 @@ export function HomePage({ apiKey }: { apiKey: string }) {
   }, []);
 
 
-  const handleSearchSubmit = async () => {
-    if (!user) {
-      setIsLoginDialogOpen(true);
-      return;
-    }
-
-    if (!originCoords || !destinationCoords) {
-      toast({
-        variant: 'destructive',
-        title: 'Missing information',
-        description: 'Please select a valid origin and destination from the suggestions.',
-      });
-      return;
-    }
-
+  const runRouteSearch = async (origin: [number, number], destination: [number, number]) => {
     setIsLoading(true);
     setRoute(null);
     setRouteInfo(null);
-    setNearbyPlaces([]);
 
     try {
       const response = await fetch('/api/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ origin: originCoords, destination: destinationCoords }),
+        body: JSON.stringify({ origin, destination }),
       });
 
       const data = await response.json();
@@ -107,6 +98,108 @@ export function HomePage({ apiKey }: { apiKey: string }) {
       });
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleSearchSubmit = async () => {
+    if (!user) {
+      setIsLoginDialogOpen(true);
+      return;
+    }
+
+    if (!originCoords || !destinationCoords) {
+      toast({
+        variant: 'destructive',
+        title: 'Missing information',
+        description: 'Please select a valid origin and destination from the suggestions.',
+      });
+      return;
+    }
+
+    setNearbyPlaces([]);
+    setActiveCategory(null);
+    setSelectedPlaceId(null);
+    await runRouteSearch(originCoords, destinationCoords);
+  };
+
+  const resolveCurrentLocation = async (): Promise<[number, number] | null> => {
+    if (userLocation) {
+      return [userLocation.lng, userLocation.lat];
+    }
+    if (!navigator.geolocation) return null;
+
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude } = position.coords;
+          const L = (await import('leaflet')).default;
+          const location = L.latLng(latitude, longitude);
+          setUserLocation(location);
+          resolve([longitude, latitude]);
+        },
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    });
+  };
+
+  const handleNavigateToPlace = async (place: NearbyPlace) => {
+    if (!user) {
+      setIsLoginDialogOpen(true);
+      return;
+    }
+
+    const current = await resolveCurrentLocation();
+    const orig: [number, number] | null = current ?? originCoords;
+
+    if (!orig) {
+      toast({
+        variant: 'destructive',
+        title: 'Location Unavailable',
+        description: 'Enable location services or choose an origin to get directions.',
+      });
+      return;
+    }
+
+    if (current) {
+      setOriginCoords(current);
+      if (!originInput) {
+        setOriginInput(`${current[1].toFixed(5)}, ${current[0].toFixed(5)}`);
+      }
+      toast({
+        title: 'Routing from your current location',
+        description: `To ${getPlaceTitle(place)}`,
+      });
+    } else if (originCoords) {
+      toast({
+        title: 'Using selected origin',
+        description: `GPS unavailable; routing from ${originInput.split(',')[0] || 'origin'} to ${getPlaceTitle(place)}.`,
+      });
+    }
+
+    const dest: [number, number] = [place.lon, place.lat];
+    setDestinationInput(getPlaceTitle(place));
+    setDestinationCoords(dest);
+    setSelectedPlaceId(place.id);
+    await runRouteSearch(orig, dest);
+  };
+
+  const handleSearchAroundPlace = async (place: NearbyPlace) => {
+    const category = activeCategory || 'restaurant';
+    setIsSearchingNearby(true);
+    setSelectedPlaceId(null);
+    setNearbyPlaces([]);
+    try {
+      const response = await fetch(
+        `/api/route?amenity=${encodeURIComponent(category)}&lat=${place.lat}&lon=${place.lon}`
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Failed to fetch nearby places.');
+      setNearbyPlaces(Array.isArray(data) ? data : []);
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: 'Search Failed', description: error.message });
+    } finally {
+      setIsSearchingNearby(false);
     }
   };
 
@@ -169,36 +262,66 @@ export function HomePage({ apiKey }: { apiKey: string }) {
   };
 
   const handleSearchNearby = async (amenity: string) => {
-    if (!userLocation) {
+    // Prefer selected origin (e.g., Mysuru) -> GPS location -> destination -> current map center
+    const target = originCoords
+      ? { lat: originCoords[1], lng: originCoords[0], label: originInput || 'selected origin' }
+      : userLocation
+        ? { lat: userLocation.lat, lng: userLocation.lng, label: 'your location' }
+        : destinationCoords
+          ? { lat: destinationCoords[1], lng: destinationCoords[0], label: destinationInput || 'destination' }
+          : mapCenter
+            ? { lat: mapCenter.lat, lng: mapCenter.lng, label: 'the current map view' }
+            : null;
+
+    if (!target) {
       toast({
         variant: "destructive",
         title: "Location Unknown",
-        description: "Could not determine your location to search for nearby places.",
+        description: "Please enable location services, pick an origin, or pan the map to search nearby.",
       });
       return;
     }
 
-    setIsLoading(true);
+    nearbyAbortRef.current?.abort();
+    const controller = new AbortController();
+    nearbyAbortRef.current = controller;
+
+    setIsSearchingNearby(true);
+    setActiveCategory(amenity);
+    setSelectedPlaceId(null);
     setNearbyPlaces([]);
 
     try {
-      const response = await fetch(`/api/route?amenity=${amenity}&lat=${userLocation.lat}&lon=${userLocation.lng}`);
+      const response = await fetch(`/api/route?amenity=${encodeURIComponent(amenity)}&lat=${target.lat}&lon=${target.lng}`, {
+        signal: controller.signal,
+      });
       const data = await response.json();
 
       if (!response.ok) {
         throw new Error(data.error || 'Failed to fetch nearby places.');
       }
 
-      setNearbyPlaces(data);
+      const results = Array.isArray(data) ? data : [];
+      setNearbyPlaces(results);
 
+      if (results.length === 0) {
+        toast({
+          title: "No Places Found",
+          description: `No matching places found within 5 km of ${target.label.split(',')[0]}.`,
+        });
+      }
     } catch (error: any) {
+      if (error?.name === 'AbortError') return;
       toast({
         variant: 'destructive',
         title: 'Search Failed',
         description: error.message,
       });
+      setActiveCategory(null);
     } finally {
-      setIsLoading(false);
+      if (nearbyAbortRef.current === controller) {
+        setIsSearchingNearby(false);
+      }
     }
   };
 
@@ -228,12 +351,24 @@ export function HomePage({ apiKey }: { apiKey: string }) {
 
   return (
     <div className="h-dvh w-screen overflow-hidden relative bg-background">
-      <MapComponent route={route} initialCenter={userLocation} places={nearbyPlaces} />
+      <MapComponent
+        route={route}
+        initialCenter={userLocation}
+        places={nearbyPlaces}
+        activeCategory={activeCategory}
+        selectedPlaceId={selectedPlaceId}
+        onSelectPlace={(place) => setSelectedPlaceId(place.id)}
+        onNavigateToPlace={handleNavigateToPlace}
+        onCenterChange={setMapCenter}
+      />
 
       <Header
         onMenuClick={() => setIsPanelOpen(true)}
         onSearchSubmit={handleSearchSubmit}
         onSearchNearby={handleSearchNearby}
+        activeCategory={activeCategory}
+        isSearchingNearby={isSearchingNearby}
+        searchCenter={userLocation ? { lat: userLocation.lat, lng: userLocation.lng } : mapCenter}
         originInput={originInput}
         setOriginInput={setOriginInput}
         setOriginCoords={setOriginCoords}
@@ -242,6 +377,22 @@ export function HomePage({ apiKey }: { apiKey: string }) {
         setDestinationCoords={setDestinationCoords}
         isAuthenticated={!!user}
         onLoginClick={() => setIsLoginDialogOpen(true)}
+      />
+
+      <PlacesPanel
+        places={nearbyPlaces}
+        activeCategory={activeCategory}
+        isLoading={isSearchingNearby}
+        isRouting={isLoading}
+        selectedPlaceId={selectedPlaceId}
+        onSelectPlace={(place) => setSelectedPlaceId(place ? place.id : null)}
+        onNavigateToPlace={handleNavigateToPlace}
+        onSearchAroundPlace={handleSearchAroundPlace}
+        onClose={() => {
+          setNearbyPlaces([]);
+          setActiveCategory(null);
+          setSelectedPlaceId(null);
+        }}
       />
 
       <SidePanel
